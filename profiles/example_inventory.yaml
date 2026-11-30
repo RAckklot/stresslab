@@ -1,0 +1,21 @@
+name: exinv
+vars: {mode: naive}
+app:
+  dir: ../examples/inventory
+  start: ["node", "server.js"]
+  env: {PORT: "{port}", DATABASE_URL: "{db_url}", MODE: "{mode}"}
+  ready: {method: GET, path: /health}
+crowd: 6
+actors:
+  admin: {email: admin@asl.test, password: pw, admin: true, extra: {role: admin}}
+auth:
+  register: {method: POST, path: /register, body: {email: "{actor.email}", password: "{actor.password}", "...": "{actor.extra}"}}
+  probe: {method: GET, path: /orders/0}
+  login: {method: POST, path: /login, body: {email: "{actor.email}", password: "{actor.password}"}, token: token}
+fixtures:
+  - {as: admin, method: POST, path: /products, body: {name: widget, stock: 3}, save: {product: id}}
+operations:
+  order: {method: POST, path: /orders, body: {product_id: "{product}", qty: 1}, save: {order: id}, numeric: [qty]}
+  get_order: {method: GET, path: "/orders/{order}", owner_only: true, leak_marker: order, pre: [{op: order}]}
+rules:
+  - {id: R1, confirmed: true, origin: user, text: "Never sell more than the stock", sql: "select p.id, p.stock, (select coalesce(sum(qty),0) from orders o where o.product_id=p.id) sold from products p where p.stock < 0 or (select coalesce(sum(qty),0) from orders o where o.product_id=p.id) > 3"}

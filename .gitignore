@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.asl/
+node_modules/
+results/
+*.log
+.env
+*.pem

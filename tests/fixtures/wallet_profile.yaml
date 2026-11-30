@@ -1,0 +1,76 @@
+name: wallet
+app:
+  dir: ../apps_gen/wallet
+  start: ["node", "src/server.js"]
+  env: {PORT: "{port}", DATABASE_URL: "{db_url}", PG_POOL_MAX: "20"}
+  ready: {method: GET, path: /health}
+deps:
+  payment: {env: PAYMENT_URL}
+crowd: 8
+actors:
+  admin: {email: admin@asl.test, password: Passw0rd!x, admin: true, extra: {role: admin}}
+auth:
+  register: {method: POST, path: /auth/register, body: {email: "{actor.email}", password: "{actor.password}", "...": "{actor.extra}"}}
+  login: {method: POST, path: /auth/login, body: {email: "{actor.email}", password: "{actor.password}"}, token: token}
+  probe: {method: GET, path: /auth/me}
+fixtures: []
+operations:
+  topup: {method: POST, path: /topups, body: {amount: 100, card_token: tok_ok}, uses: payment, save: {topup: topup.id}, numeric: [amount]}
+  transfer: {method: POST, path: /transfers, body: {to_email: "crowd2@asl.test", amount: 60}, pre: [{op: topup}], numeric: [amount], save: {transfer: transfer.id}}
+  transfer_back: {method: POST, path: /transfers, body: {to_email: "crowd1@asl.test", amount: 60}, pre: [{op: topup}]}
+  admin_topups: {method: GET, path: /admin/topups, admin_only: true, role_rule: R4}
+  resolve: {method: POST, path: /admin/topups/1/resolve, body: {status: succeeded, charge_id: ch_fake}, admin_only: true, role_rule: R4, no_burst: true}
+attacks:
+  # provider takes the money but answers after the app's 10 s timeout
+  - family: custom
+    steps:
+      - {stub: slow, delay: 12}
+      - {op: topup, as: c1}
+      - {stub: ok}
+      - {sleep: 3}
+  # same top-up submitted twice at once by a double click
+  - family: custom
+    steps:
+      - burst:
+          - {op: topup, as: c1, times: 6}
+  # crossing transfers
+  - family: custom
+    steps:
+      - {op: topup, as: c1, require: true}
+      - {op: topup, as: c2, require: true}
+      - burst:
+          - {op: transfer, as: c1, times: 4}
+          - {op: transfer_back, as: c2, times: 4}
+rules:
+  - id: R1
+    origin: user
+    confirmed: true
+    text: "Balances can never go negative"
+    sql: "select id, email, balance from users where balance < 0"
+  - id: R2
+    origin: user
+    confirmed: true
+    kind: sql_eq_stub
+    relation: "<="
+    text: "Credits are never created except through top-ups the provider accepted (total balance <= charged total)"
+    sql: "select coalesce(sum(balance),0) from users"
+  - id: R3
+    origin: user
+    confirmed: true
+    text: "Credits are never lost: every user's balance equals their top-ups plus transfers in minus transfers out"
+    sql: >
+      select u.id, u.balance,
+        coalesce((select sum(amount) from topups t where t.user_id=u.id and t.status='succeeded'),0)
+        + coalesce((select sum(amount) from transfers x where x.to_user_id=u.id),0)
+        - coalesce((select sum(amount) from transfers x where x.from_user_id=u.id),0) as expected
+      from users u
+      where u.balance <> coalesce((select sum(amount) from topups t where t.user_id=u.id and t.status='succeeded'),0)
+        + coalesce((select sum(amount) from transfers x where x.to_user_id=u.id),0)
+        - coalesce((select sum(amount) from transfers x where x.from_user_id=u.id),0)
+  - id: R2b
+    origin: inferred
+    confirmed: false
+    kind: sql_eq_stub
+    text: "Every charge the provider accepted is credited (no money taken without credits)"
+    sql: "select coalesce(sum(balance),0) from users"
+  - {id: R4, origin: user, confirmed: true, kind: authz, text: "Only admins see and resolve all top-ups (implied: users cannot mint credits)"}
